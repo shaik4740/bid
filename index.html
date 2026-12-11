@@ -1,10 +1,214 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#111827" />
-    <title>Movie Bidding Arena</title>
-  </head>
-  <body><div id="root"></div><script type="module" src="/src/main.jsx"></script></body>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Movie Bidding Game</title>
+<style>
+:root{font-family:system-ui,Arial,sans-serif;color:#f7f7fb;background:#101322}
+*{box-sizing:border-box}body{margin:0;padding:20px;background:radial-gradient(circle at top,#28345c,#101322 55%);min-height:100vh}
+main{max-width:900px;margin:auto}.panel{background:#1b2138;border:1px solid #394363;border-radius:18px;padding:20px;margin:14px 0;box-shadow:0 12px 35px #0004}
+h1{margin:5px 0 8px;font-size:clamp(27px,5vw,40px)}h2{margin:0 0 12px}p{color:#c7cde0}
+input,button{font:inherit;border-radius:10px;padding:12px;border:1px solid #566184}
+input{background:#0f1426;color:white;width:100%;margin:5px 0 12px}
+button{cursor:pointer;background:#6d7cff;color:white;border:0;font-weight:700;margin:4px 4px 4px 0}
+button.secondary{background:#394363}button:disabled{opacity:.45;cursor:not-allowed}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row>*{flex:1;min-width:130px}
+.hidden{display:none!important}.muted{color:#aeb7d3}.big{font-size:30px;font-weight:800}.pill{display:inline-block;padding:5px 10px;border-radius:30px;background:#303b60;margin:3px}
+.movie{font-size:clamp(22px,4vw,32px);font-weight:800}.players{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px}
+.player{padding:12px;border-radius:12px;background:#11182c;border:1px solid #394363}
+#notice{min-height:24px;color:#ffda85}.good{color:#7de0a6!important}.bad{color:#ff9e9e!important}
+small{color:#aeb7d3}footer{color:#9da8c7;text-align:center;padding:20px}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div class="pill">FREE VIRTUAL COINS · FRIENDS MULTIPLAYER</div>
+ <h1>🎬 Movie Bidding Arena</h1>
+ <p>Create a room, invite friends with a code, and bid on Indian movies. No real money.</p>
+</header>
+
+<section id="setup" class="panel">
+ <h2>Join the game</h2>
+ <label>Your player name</label><input id="name" maxlength="18" placeholder="e.g. Ravi">
+ <div class="row">
+  <button id="createBtn">Create new room</button>
+  <div><input id="roomInput" maxlength="6" placeholder="Room code"><button id="joinBtn" class="secondary">Join room</button></div>
+ </div>
+ <small>Each player starts with 1,000 virtual coins. Ask the host for the room code.</small>
+</section>
+
+<section id="game" class="hidden">
+ <div class="panel">
+  <div class="row"><div><small>ROOM CODE</small><div class="big" id="roomCode">------</div></div><div><small>YOUR NAME</small><div class="big" id="myName">Player</div></div></div>
+  <p id="roomStatus">Waiting for players…</p>
+  <div class="players" id="players"></div>
+ </div>
+ <div class="panel">
+  <small>CURRENT MOVIE</small>
+  <div class="movie" id="movie">Waiting for host to start…</div>
+  <p>Current highest bid: <strong id="highest">0</strong> coins</p>
+  <p>Highest bidder: <strong id="bidder">No bids yet</strong></p>
+  <div class="row">
+   <button id="bidBtn">Bid +100</button>
+   <button id="passBtn" class="secondary">Pass this movie</button>
+  </div>
+  <p id="notice"></p>
+  <div id="hostControls" class="hidden">
+   <button id="startBtn">Start auction</button>
+   <button id="nextBtn" class="secondary">Close auction & next movie</button>
+  </div>
+ </div>
+ <div class="panel">
+  <h2>🏆 Team leaderboard</h2><div id="leaderboard"></div>
+ </div>
+ <button id="leaveBtn" class="secondary">Leave room</button>
+</section>
+<footer>Prototype game · Virtual coins only · Never use this for real-money betting.</footer>
+</main>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script>
+/*
+  STEP: Replace the placeholder values below with your Firebase Web App config.
+  Firebase Console -> Project settings -> Your apps -> Web app -> SDK setup.
+*/
+const firebaseConfig = {
+  apiKey: "PASTE_API_KEY",
+  authDomain: "PASTE_PROJECT_ID.firebaseapp.com",
+  databaseURL: "https://PASTE_PROJECT_ID-default-rtdb.firebaseio.com",
+  projectId: "PASTE_PROJECT_ID",
+  appId: "PASTE_APP_ID"
+};
+
+const MOVIES = [
+ "RRR","Baahubali 2: The Conclusion","Pushpa 2: The Rule","Jawan",
+ "KGF: Chapter 2","Dangal","3 Idiots","Bajrangi Bhaijaan",
+ "Kalki 2898 AD","Salaar","Drishyam 2","Jailer",
+ "Pathaan","Animal","Sita Ramam","Ala Vaikunthapurramuloo"
+];
+const START_COINS = 1000;
+let db, uid, roomId, myName, isHost=false, roomRef, roomListener, playerListener;
+let currentRoom = null, busy=false;
+
+const $ = id => document.getElementById(id);
+function message(txt, kind=""){ $("notice").textContent=txt; $("notice").className=kind; }
+function showGame(){ $("setup").classList.add("hidden"); $("game").classList.remove("hidden"); }
+function showSetup(){ $("game").classList.add("hidden"); $("setup").classList.remove("hidden"); }
+function cleanName(v){return v.trim().replace(/[.#$/\[\]]/g,"").slice(0,18);}
+function makeCode(){return Math.random().toString(36).slice(2,8).toUpperCase();}
+function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function validConfig(){return !firebaseConfig.apiKey.startsWith("PASTE_") && !firebaseConfig.projectId.startsWith("PASTE_");}
+
+async function initFirebase(){
+ if(!validConfig()){alert("First add your Firebase config in index.html. Follow README step 2.");throw new Error("Firebase config missing");}
+ if(!firebase.apps.length) firebase.initializeApp(firebaseConfig);
+ await firebase.auth().signInAnonymously();
+ uid=firebase.auth().currentUser.uid;
+ db=firebase.database();
+}
+async function enterRoom(code, host){
+ myName=cleanName($("name").value);
+ if(!myName){alert("Enter your player name first.");return;}
+ await initFirebase();
+ roomId=code; isHost=host; roomRef=db.ref("rooms/"+roomId);
+ if(host){
+  const snap=await roomRef.get();
+  if(snap.exists()){alert("That room code already exists. Create again.");return;}
+  const firstMovie=MOVIES[0];
+  await roomRef.set({
+   host:uid, createdAt:firebase.database.ServerValue.TIMESTAMP, status:"lobby",
+   movieIndex:0, currentMovie:firstMovie, auctionOpen:false, highestBid:0,
+   highestBidder:"", highestBidderName:"", players:{}
+  });
+ }
+ const snap=await roomRef.get();
+ if(!snap.exists()){alert("Room not found. Check the code.");return;}
+ const data=snap.val();
+ if(data.status==="finished"){alert("This room has finished.");return;}
+ await roomRef.child("players/"+uid).set({name:myName,coins:START_COINS,joinedAt:firebase.database.ServerValue.TIMESTAMP});
+ showGame(); $("roomCode").textContent=roomId; $("myName").textContent=myName;
+ $("hostControls").classList.toggle("hidden",!isHost);
+ if(roomListener) roomRef.off("value",roomListener);
+ roomListener=s=>{currentRoom=s.val();renderRoom();};
+ roomRef.on("value",roomListener);
+}
+function renderRoom(){
+ if(!currentRoom)return;
+ $("roomStatus").textContent=currentRoom.status==="lobby"?"Lobby: host can start when everyone has joined.":currentRoom.status==="playing"?"Auction in progress":"Game finished";
+ $("movie").textContent=currentRoom.currentMovie||"Waiting for host…";
+ $("highest").textContent=currentRoom.highestBid||0;
+ $("bidder").textContent=currentRoom.highestBidderName||"No bids yet";
+ $("startBtn").classList.toggle("hidden",!(isHost&&currentRoom.status==="lobby"));
+ $("nextBtn").classList.toggle("hidden",!(isHost&&currentRoom.status==="playing"));
+ $("bidBtn").disabled=!(currentRoom.status==="playing"&&currentRoom.auctionOpen);
+ $("passBtn").disabled=!(currentRoom.status==="playing"&&currentRoom.auctionOpen);
+ const players=currentRoom.players||{};
+ $("players").innerHTML=Object.entries(players).map(([id,p])=>
+  `<div class="player"><strong>${escapeHtml(p.name||"Player")}</strong><br><span>${p.coins??0} coins</span>${id===currentRoom.host?' <span class="pill">HOST</span>':''}</div>`).join("");
+ $("leaderboard").innerHTML=Object.values(players).sort((a,b)=>(b.coins||0)-(a.coins||0))
+  .map((p,i)=>`${i+1}. ${escapeHtml(p.name)} — <strong>${p.coins||0}</strong> coins`).join("<br>")||"No players yet";
+ if(currentRoom.lastResult) message(currentRoom.lastResult);
+}
+async function startGame(){
+ if(!isHost||!currentRoom)return;
+ await roomRef.update({status:"playing",auctionOpen:true,highestBid:0,highestBidder:"",highestBidderName:"",currentMovie:MOVIES[currentRoom.movieIndex||0]});
+ message("Auction started!");
+}
+async function placeBid(){
+ if(busy||!currentRoom||!currentRoom.auctionOpen)return;
+ busy=true;
+ try{
+  const result=await roomRef.transaction(room=>{
+   if(!room||!room.auctionOpen||room.status!=="playing")return;
+   const p=room.players&&room.players[uid]; if(!p)return;
+   const next=(room.highestBid||0)+100;
+   if((p.coins||0)<next){return;}
+   room.highestBid=next;room.highestBidder=uid;room.highestBidderName=p.name;
+   return room;
+  });
+  if(!result.committed)message("Bid not accepted. You may not have enough coins or auction is closed.","bad");
+  else message("Your bid is now live!","good");
+ }finally{busy=false;}
+}
+async function passMovie(){
+ if(!currentRoom)return;
+ const updates={};
+ updates["players/"+uid+"/passed"]=true;
+ await roomRef.update(updates);
+ message("You passed on this movie.");
+}
+async function nextMovie(){
+ if(!isHost||!currentRoom)return;
+ const index=(currentRoom.movieIndex||0);
+ const players=currentRoom.players||{};
+ const updates={};
+ if(currentRoom.highestBidder&&players[currentRoom.highestBidder]){
+  const winner=players[currentRoom.highestBidder];
+  updates["players/"+currentRoom.highestBidder+"/coins"]=(winner.coins||0)-currentRoom.highestBid;
+  updates["players/"+currentRoom.highestBidder+"/won"]=(winner.won||0)+1;
+  updates.lastResult=winner.name+" won "+currentRoom.currentMovie+" for "+currentRoom.highestBid+" coins!";
+ }else updates.lastResult="No one bought "+currentRoom.currentMovie+".";
+ if(index+1>=MOVIES.length){
+  updates.status="finished";updates.auctionOpen=false;updates.lastResult+=" Game finished!";
+ }else{
+  updates.movieIndex=index+1;updates.currentMovie=MOVIES[index+1];
+  updates.highestBid=0;updates.highestBidder="";updates.highestBidderName="";
+  updates.auctionOpen=true;
+ }
+ await roomRef.update(updates);
+}
+function leaveRoom(){
+ if(roomRef&&uid) roomRef.child("players/"+uid).remove();
+ if(roomRef&&roomListener)roomRef.off("value",roomListener);
+ roomId=null;roomRef=null;currentRoom=null;isHost=false;showSetup();
+}
+$("createBtn").onclick=async()=>{try{await enterRoom(makeCode(),true)}catch(e){console.error(e)}};
+$("joinBtn").onclick=async()=>{const code=$("roomInput").value.trim().toUpperCase();if(!/^[A-Z0-9]{6}$/.test(code)){alert("Enter the 6-character room code.");return;}try{await enterRoom(code,false)}catch(e){console.error(e)}};
+$("startBtn").onclick=startGame;$("bidBtn").onclick=placeBid;$("passBtn").onclick=passMovie;$("nextBtn").onclick=nextMovie;$("leaveBtn").onclick=leaveRoom;
+</script>
+</body>
 </html>
